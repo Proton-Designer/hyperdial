@@ -2038,3 +2038,11 @@ one. A contact that matches no rule is not imported (GHL also holds customers), 
 - **Rolling window, not a fixed per-second counter:** a fixed counter lets a misaligned second see twice the limit; a fixed gap (an earlier draft used 0.3 s) slows a 10-line redial for no reason. A rolling 1.1 s window lets the first 5 go at once and only delays the excess.
 - **Per org, default 5, configurable (`org_telephony.dial_cps_limit`):** each org pays its own Telnyx account, so each gets its own free 5. Raising it is a spend decision ($12 per extra CPS a month).
 - **Fails open** on an RPC error: a pacing outage should cost a small surcharge, never stop dialing.
+
+## 2026-11-25: Lengthen the missed-call (abandon) message to about 8-9 seconds
+Telnyx bills every connected call of 6 seconds or less once they pass 15% of a month's connected
+calls. A parallel-dial loser that was answered heard a ~4s message and was hung up, so nearly every
+such leg landed under 6s. The message now runs about 8-9s and tells the person they can call back.
+Rejected: padding machine calls with silence to cross 6s (games the carrier metric). Machine legs
+with no voicemail recording still hang up at detection; the fix there is configuration (voicemail
+drop on every attempt, with a recording), not code. Measure with telnyx-short-call-measure.sql.

@@ -192,8 +192,17 @@ function webhookBaseUrl(): string {
  *  pattern for the Speak Request's `voice` field) -- not a made-up "female"/"male" value. */
 const DEFAULT_SPEAK_VOICE = 'AWS.Polly.Joanna-Neural';
 
+/** Spoken to an answered contact leg that lost the race (handleWin's losers, the agent-lost path).
+ *  Sized to run about 8-9 seconds with the default Polly neural voice, so the call clears the
+ *  carriers' 6-second short-call line (Telnyx bills every call of 6s or less once they are over 15%
+ *  of a month's connected calls). It also gives the person a way back, which the old ~4s line did
+ *  not. Keep any rewrite at roughly this length. */
 function abandonMessage(orgName: string | null): string {
-  return `Sorry, we missed you${orgName ? ` at ${orgName}` : ''}. We'll try to reach you again soon.`;
+  const who = orgName ? `This is ${orgName}. ` : '';
+  return (
+    `Hi, sorry we missed you. ${who}Everyone on our team is on another call right now. ` +
+    `You can call us back at this number any time, or we'll try you again soon. Thank you.`
+  );
 }
 
 /** MISSION-4 TASK-T8: spoken once, right after bridge, when `shouldAnnounceRecordingConsent`
