@@ -849,7 +849,7 @@ coaching and transfer dials are low volume and unpaced.
 Telnyx flags an account when more than 15% of a month's connected calls last 6 seconds or less,
 and may then charge every such call. HyperDial's own deliberate drops of answered legs were the
 main source, so each now carries real content past that line rather than hanging up at once:
-- an answered race loser hears `abandonMessage` (about 9-11 s, with a call-back line) before
+- an answered race loser hears `abandonMessage` (about 7.5 s on the call, with a call-back line) before
   `call.speak.ended` hangs it up;
 - a machine leg whose campaign drops voicemails but has no recording uploaded gets a spoken
   voicemail (`SPOKEN_VOICEMAIL_PATH` armed as `voicemail_drop_path`; `startVoicemailPlayback`

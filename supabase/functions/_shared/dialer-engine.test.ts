@@ -43,6 +43,8 @@ import {
   AGENT_DIAL_TIMEOUT_SECS,
   AGENT_DIAL_TIME_LIMIT_SECS,
   SPOKEN_VOICEMAIL_PATH,
+  abandonMessage,
+  spokenVoicemailMessage,
   type RawTelnyxEvent,
 } from './dialer-engine.ts';
 import type { DialClientStateKind } from './client-state.ts';
@@ -3779,3 +3781,16 @@ Deno.test(
     }
   }
 );
+
+/** TASK-SC1: both drop messages must stay long enough that the call clears Telnyx's 6-second
+ *  short-call line (about 7.5 s target). Word count is the proxy: Polly neural runs ~2.5-2.8
+ *  words a second. Fails if a rewrite shrinks them back toward the old ~4 s line. */
+Deno.test('TASK-SC1: missed-call and spoken-voicemail messages stay in the ~7.5 s range', () => {
+  const words = (t: string) => t.trim().split(/\s+/).length;
+  for (const org of [null, 'Acme']) {
+    for (const msg of [abandonMessage(org), spokenVoicemailMessage(org)]) {
+      const n = words(msg);
+      assertEquals(n >= 16 && n <= 22, true, `"${msg}" has ${n} words`);
+    }
+  }
+});

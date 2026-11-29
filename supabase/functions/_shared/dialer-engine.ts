@@ -193,15 +193,15 @@ function webhookBaseUrl(): string {
 const DEFAULT_SPEAK_VOICE = 'AWS.Polly.Joanna-Neural';
 
 /** Spoken to an answered contact leg that lost the race (handleWin's losers, the agent-lost path).
- *  Sized to run about 8-9 seconds with the default Polly neural voice, so the call clears the
- *  carriers' 6-second short-call line (Telnyx bills every call of 6s or less once they are over 15%
- *  of a month's connected calls). It also gives the person a way back, which the old ~4s line did
- *  not. Keep any rewrite at roughly this length. */
-function abandonMessage(orgName: string | null): string {
-  const who = orgName ? `This is ${orgName}. ` : '';
+ *  Sized to about 17-19 words, roughly 6.5-7.5 s with the default Polly neural voice, so with the
+ *  answer-to-speak and speak-to-hangup latency the call lasts about 7.5 s: past the carriers'
+ *  6-second short-call line (Telnyx flags calls of 6 s or less once they pass 15% of a month's
+ *  connected calls) without dead air. Keep any rewrite at roughly this length; much shorter puts
+ *  these calls back under 6 s. */
+export function abandonMessage(orgName: string | null): string {
   return (
-    `Hi, sorry we missed you. ${who}Everyone on our team is on another call right now. ` +
-    `You can call us back at this number any time, or we'll try you again soon. Thank you.`
+    `Sorry we missed you${orgName ? ` at ${orgName}` : ''}. ` +
+    `Please call us back at this number, or we'll try you again soon.`
   );
 }
 
@@ -211,13 +211,13 @@ function abandonMessage(orgName: string | null): string {
  *  the machine answered, which put them under the carriers' 6-second short-call line. */
 export const SPOKEN_VOICEMAIL_PATH = 'tts:spoken-voicemail';
 
-/** TASK-SC1: about 10-12 seconds with the default voice. A real message, not padding. */
-function spokenVoicemailMessage(orgName: string | null): string {
-  const who = orgName ? `This is ${orgName}. ` : '';
+/** TASK-SC1: about 18-21 words, roughly 7-7.5 s with the default voice, matching the missed-call
+ *  message. A real message, not padding. (The call is already past 6 s by now -- it only starts
+ *  after the machine's greeting ends -- so this length is for the listener, not the fee.) */
+export function spokenVoicemailMessage(orgName: string | null): string {
   return (
-    `Hi, ${who}Sorry we missed you. We were calling to connect you with someone on our team. ` +
-    `You can call us back at this number whenever it suits you, or we'll try you again soon. ` +
-    `Thank you, and have a great day.`
+    `Hi${orgName ? `, this is ${orgName}` : ''}. Sorry we missed you. ` +
+    `Please call us back at this number, or we'll try you again soon.`
   );
 }
 

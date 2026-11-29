@@ -2049,9 +2049,16 @@ drop on every attempt, with a recording), not code. Measure with telnyx-short-ca
 
 ## 2026-11-29: Spoken voicemail when no recording exists; no silent holds
 Machine legs whose campaign wants a voicemail but has no uploaded recording used to be hung up
-2-4 s after answer, landing under Telnyx's 6-second short-call line. They now get a ~10-12 s
+2-4 s after answer, landing under Telnyx's 6-second short-call line. They now get a ~7-7.5 s
 text-to-speech voicemail at greeting end. Considered and rejected: holding answered calls in
 silence for ~10 s before hanging up. Telnyx support's Nov 28 reply asked customers to address
 early disconnects "rather than artificially extending calls", and dead air on a live person is a
 worse experience than the message it replaces.
 
+
+## 2026-11-29: Drop messages sized to about 7.5 s
+Ayman chose about 7.5 s (not 10) for how long a deliberately dropped answered call lasts. Both
+`abandonMessage` and `spokenVoicemailMessage` are 17-21 words; with answer-to-speak and
+speak-to-hangup latency that lands around 7.5 s, about 1.5 s clear of the 6 s line. A test pins
+the word count so a rewrite can't quietly shrink it. Real Polly timing is unmeasured: check call
+durations after the first live session.
