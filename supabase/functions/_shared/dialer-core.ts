@@ -253,7 +253,12 @@ export function legTransition(
       // Confirms the "sorry we missed you" message (loserActions) finished playing to
       // an abandoned answered loser. No state change -- the engine issues the actual
       // hangup command next, and call.hangup (below) closes the leg out.
-      return current === 'abandoned' ? { next: 'abandoned' } : null;
+      // TASK-SC1: also confirms a spoken (text-to-speech) voicemail finished on a machine leg
+      // whose campaign drops voicemails but has no recording uploaded -- same "engine hangs up
+      // next" shape as call.playback.ended below.
+      if (current === 'abandoned') return { next: 'abandoned' };
+      if (current === 'voicemail_dropping') return { next: 'voicemail_dropping' };
+      return null;
 
     case 'call.machine.greeting.ended':
       // Only ever reachable from 'machine' (this leg's own AMD already rejected it as a

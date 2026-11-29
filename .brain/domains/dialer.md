@@ -844,6 +844,22 @@ Telnyx account. Fails open on an RPC error; a slot more than 15 s away throws in
 try, which ends the leg as a retryable `no_answer`. Only contact dials are paced: the agent leg,
 coaching and transfer dials are low volume and unpaced.
 
+### Short-duration calls (Telnyx short-call surcharge)
+
+Telnyx flags an account when more than 15% of a month's connected calls last 6 seconds or less,
+and may then charge every such call. HyperDial's own deliberate drops of answered legs were the
+main source, so each now carries real content past that line rather than hanging up at once:
+- an answered race loser hears `abandonMessage` (about 9-11 s, with a call-back line) before
+  `call.speak.ended` hangs it up;
+- a machine leg whose campaign drops voicemails but has no recording uploaded gets a spoken
+  voicemail (`SPOKEN_VOICEMAIL_PATH` armed as `voicemail_drop_path`; `startVoicemailPlayback`
+  speaks `spokenVoicemailMessage` at greeting end; `call.speak.ended` in `voicemail_dropping`
+  hangs up and the outcome stays `voicemail_left`).
+Still instant (by design or setting): `voicemail_drop_mode` `never` and repeat attempts under
+`first_attempt`; plain `detect` AMD (no greeting signal); an armed leg whose premium greeting ends
+with no beep; `abandon_message_enabled = false`. Silent holds to cross 6 s were rejected: Telnyx
+support asked customers to fix early disconnects rather than artificially extend calls.
+
 ## Not covered here
 
 - Telnyx numbers, WebRTC credentials, raw API wrappers → `.brain/domains/telephony.md`; campaigns

@@ -2046,3 +2046,12 @@ such leg landed under 6s. The message now runs about 8-9s and tells the person t
 Rejected: padding machine calls with silence to cross 6s (games the carrier metric). Machine legs
 with no voicemail recording still hang up at detection; the fix there is configuration (voicemail
 drop on every attempt, with a recording), not code. Measure with telnyx-short-call-measure.sql.
+
+## 2026-11-29: Spoken voicemail when no recording exists; no silent holds
+Machine legs whose campaign wants a voicemail but has no uploaded recording used to be hung up
+2-4 s after answer, landing under Telnyx's 6-second short-call line. They now get a ~10-12 s
+text-to-speech voicemail at greeting end. Considered and rejected: holding answered calls in
+silence for ~10 s before hanging up. Telnyx support's Nov 28 reply asked customers to address
+early disconnects "rather than artificially extending calls", and dead air on a live person is a
+worse experience than the message it replaces.
+

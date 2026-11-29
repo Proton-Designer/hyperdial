@@ -205,6 +205,22 @@ function abandonMessage(orgName: string | null): string {
   );
 }
 
+/** TASK-SC1: armed as a leg's `voicemail_drop_path` when the campaign's voicemail-drop mode says
+ *  to leave a voicemail but nobody has uploaded a recording. startVoicemailPlayback then speaks
+ *  `spokenVoicemailMessage` instead of playing a file. Before, these legs were hung up 2-4s after
+ *  the machine answered, which put them under the carriers' 6-second short-call line. */
+export const SPOKEN_VOICEMAIL_PATH = 'tts:spoken-voicemail';
+
+/** TASK-SC1: about 10-12 seconds with the default voice. A real message, not padding. */
+function spokenVoicemailMessage(orgName: string | null): string {
+  const who = orgName ? `This is ${orgName}. ` : '';
+  return (
+    `Hi, ${who}Sorry we missed you. We were calling to connect you with someone on our team. ` +
+    `You can call us back at this number whenever it suits you, or we'll try you again soon. ` +
+    `Thank you, and have a great day.`
+  );
+}
+
 /** MISSION-4 TASK-T8: spoken once, right after bridge, when `shouldAnnounceRecordingConsent`
  *  says to. Deliberately generic wording (no state-specific legal phrasing) -- this feature
  *  decides WHEN to announce, not what a compliant script must say; see the org setting's own
@@ -1749,6 +1765,16 @@ async function processContactLegEvent(
     );
   }
 
+  if (event.eventType === 'call.speak.ended' && result.next === 'voicemail_dropping') {
+    // TASK-SC1: the spoken voicemail finished -- hang up; outcome stays 'voicemail_left'.
+    await hangupLeg(
+      supabase,
+      session.org_id,
+      currentLeg.call_control_id,
+      'voicemail_spoken_ended_hangup_failed'
+    );
+  }
+
   if (event.eventType === 'call.playback.ended' && result.next === 'voicemail_dropping') {
     // VMD-2: the voicemail drop finished playing -- same "confirmation event issues the actual
     // hangup next" shape as call.speak.ended above. The resulting call.hangup preserves
@@ -2316,7 +2342,11 @@ async function resolveVoicemailDropPath(
     // read genuinely reflects "attempts completed before THIS dial", never a stale snapshot.
     const attemptsSoFar = (leadRow?.attempts as number | undefined) ?? 0;
     if (!shouldAttemptVoicemailDrop(campaign.voicemail_drop_mode, attemptsSoFar)) return null;
-    return await loadVoicemailDropPath(supabase, session.org_id, session.agent_id);
+    // TASK-SC1: no recording uploaded -> leave a spoken voicemail rather than hang up at once.
+    return (
+      (await loadVoicemailDropPath(supabase, session.org_id, session.agent_id)) ??
+      SPOKEN_VOICEMAIL_PATH
+    );
   } catch (err) {
     dialerLog('voicemail_drop_resolve_failed', { legId: leg.id, error: String(err) });
     return null;
@@ -2343,6 +2373,21 @@ async function startVoicemailPlayback(
     const { client } = await getConnectedOrgTelnyxContext(supabase, session.org_id);
     if (!client) {
       await abortVoicemailDrop(supabase, session, leg, 'no_client');
+      return;
+    }
+    if (path === SPOKEN_VOICEMAIL_PATH) {
+      // TASK-SC1: no file to sign -- speak the voicemail. call.speak.ended then hangs up, exactly
+      // as call.playback.ended does for a recorded drop.
+      const orgName = await loadOrgName(supabase, session.org_id);
+      await client.speak(leg.call_control_id, {
+        payload: spokenVoicemailMessage(orgName),
+        voice: DEFAULT_SPEAK_VOICE,
+      });
+      await supabase
+        .from('call_legs')
+        .update({ voicemail_drop_started_at: new Date().toISOString() })
+        .eq('id', leg.id);
+      dialerLog('voicemail_spoken_started', { legId: leg.id, sessionId: session.id });
       return;
     }
     const { data: signed, error: signError } = await supabase.storage
