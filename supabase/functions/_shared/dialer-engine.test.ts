@@ -42,6 +42,9 @@ import {
   haltIntakeForOffboarding,
   AGENT_DIAL_TIMEOUT_SECS,
   AGENT_DIAL_TIME_LIMIT_SECS,
+  SPOKEN_VOICEMAIL_PATH,
+  abandonMessage,
+  spokenVoicemailMessage,
   type RawTelnyxEvent,
 } from './dialer-engine.ts';
 import type { DialClientStateKind } from './client-state.ts';
@@ -2770,42 +2773,79 @@ Deno.test('VMD-4: first_attempt mode does not drop on a second attempt (attempts
   }
 });
 
-Deno.test('VMD-4: no drop file configured anywhere -> plain hangup', async () => {
-  const db = new FakeDb();
-  const server = new FakeTelnyxServer();
-  const restoreFetch = stubTelnyxFetch(server);
-  const supabase = createFakeSupabase(db);
-  const { orgId, campaignId, agentId } = seedFixtures(db);
-  db.table('campaigns').get(campaignId)!.voicemail_drop_mode = 'every_attempt';
-  // Deliberately no voicemail_drop_settings row at all.
-  try {
-    const { sessionId, legId, callControlId } = await bootstrapToMachineCandidate(db, supabase, {
-      orgId,
-      campaignId,
-      agentId,
-      amdMode: 'detect_words',
-    });
-    await processTelnyxDialerEvent(
-      supabase,
-      contactEvent(orgId, sessionId, legId, callControlId, 'call.answered')
-    );
-    await processTelnyxDialerEvent(
-      supabase,
-      contactEvent(orgId, sessionId, legId, callControlId, 'call.machine.detection.ended', {
-        result: 'machine',
-      })
-    );
+Deno.test(
+  'TASK-SC1: no drop file configured anywhere -> a spoken voicemail, then hangup (not an instant hangup)',
+  async () => {
+    const db = new FakeDb();
+    const server = new FakeTelnyxServer();
+    const restoreFetch = stubTelnyxFetch(server);
+    const supabase = createFakeSupabase(db);
+    const { orgId, campaignId, agentId } = seedFixtures(db);
+    db.table('campaigns').get(campaignId)!.voicemail_drop_mode = 'every_attempt';
+    // Deliberately no voicemail_drop_settings row at all.
+    try {
+      const { sessionId, legId, callControlId } = await bootstrapToMachineCandidate(db, supabase, {
+        orgId,
+        campaignId,
+        agentId,
+        amdMode: 'detect_words',
+      });
+      const hangups = () =>
+        server.requests.filter(
+          (r) => r.method === 'POST' && r.path === `/v2/calls/${callControlId}/actions/hangup`
+        ).length;
+      await processTelnyxDialerEvent(
+        supabase,
+        contactEvent(orgId, sessionId, legId, callControlId, 'call.answered')
+      );
+      await processTelnyxDialerEvent(
+        supabase,
+        contactEvent(orgId, sessionId, legId, callControlId, 'call.machine.detection.ended', {
+          result: 'machine',
+        })
+      );
+      let legRow = db.table('call_legs').get(legId)!;
+      assertEquals(legRow.state, 'machine');
+      assertEquals(legRow.voicemail_drop_path, SPOKEN_VOICEMAIL_PATH);
+      assertEquals(hangups(), 0, 'no instant hangup -- waits for the greeting to end');
 
-    const legRow = db.table('call_legs').get(legId)!;
-    assertEquals(legRow.voicemail_drop_path ?? null, null);
-    const hangupReq = server.requests.find(
-      (r) => r.method === 'POST' && r.path === `/v2/calls/${callControlId}/actions/hangup`
-    );
-    assertExists(hangupReq);
-  } finally {
-    restoreFetch();
+      await processTelnyxDialerEvent(
+        supabase,
+        contactEvent(orgId, sessionId, legId, '', 'call.machine.greeting.ended')
+      );
+      legRow = db.table('call_legs').get(legId)!;
+      assertEquals(legRow.state, 'voicemail_dropping');
+      assertEquals(
+        server.requests.some((r) => r.path === `/v2/calls/${callControlId}/actions/playback_start`),
+        false,
+        'no file to play'
+      );
+      const speakReq = server.requests.find(
+        (r) => r.method === 'POST' && r.path === `/v2/calls/${callControlId}/actions/speak`
+      );
+      assertExists(speakReq, 'the spoken voicemail starts once the greeting ends');
+      assertEquals(hangups(), 0);
+
+      await processTelnyxDialerEvent(
+        supabase,
+        contactEvent(orgId, sessionId, legId, callControlId, 'call.speak.ended')
+      );
+      assertEquals(hangups(), 1, 'the spoken voicemail finished -- hang up now');
+
+      await processTelnyxDialerEvent(
+        supabase,
+        contactEvent(orgId, sessionId, legId, callControlId, 'call.hangup', {
+          hangup_cause: 'normal_clearing',
+        })
+      );
+      legRow = db.table('call_legs').get(legId)!;
+      assertEquals(legRow.state, 'ended');
+      assertEquals(legRow.outcome, 'voicemail_left');
+    } finally {
+      restoreFetch();
+    }
   }
-});
+);
 
 Deno.test('VMD-4: a per-user drop file takes priority over the org default', async () => {
   const db = new FakeDb();
@@ -3741,3 +3781,16 @@ Deno.test(
     }
   }
 );
+
+/** TASK-SC1: both drop messages must stay long enough that the call clears Telnyx's 6-second
+ *  short-call line (about 7.5 s target). Word count is the proxy: Polly neural runs ~2.5-2.8
+ *  words a second. Fails if a rewrite shrinks them back toward the old ~4 s line. */
+Deno.test('TASK-SC1: missed-call and spoken-voicemail messages stay in the ~7.5 s range', () => {
+  const words = (t: string) => t.trim().split(/\s+/).length;
+  for (const org of [null, 'Acme']) {
+    for (const msg of [abandonMessage(org), spokenVoicemailMessage(org)]) {
+      const n = words(msg);
+      assertEquals(n >= 16 && n <= 22, true, `"${msg}" has ${n} words`);
+    }
+  }
+});

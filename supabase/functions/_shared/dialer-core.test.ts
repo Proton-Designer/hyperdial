@@ -347,6 +347,20 @@ Deno.test('legTransition: call.speak.ended while abandoned is a no-op self-trans
   });
 });
 
+Deno.test(
+  'TASK-SC1: call.speak.ended while voicemail_dropping (spoken voicemail) self-transitions',
+  () => {
+    assertEquals(
+      legTransition(
+        'voicemail_dropping',
+        { eventType: 'call.speak.ended' },
+        { amdMode: 'premium' }
+      ),
+      { next: 'voicemail_dropping' }
+    );
+  }
+);
+
 Deno.test('legTransition: call.speak.ended in any other state is ignored -> null', () => {
   assertEquals(
     legTransition('ringing', { eventType: 'call.speak.ended' }, { amdMode: 'off' }),

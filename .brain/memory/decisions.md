@@ -2032,3 +2032,33 @@ one. A contact that matches no rule is not imported (GHL also holds customers), 
 - **Wake lock** while a dialing session is live (not stopped/completed), retried on the next tap because iOS refuses it outside a gesture. A line lost while the screen was off reuses the existing `paused_agent_lost` Reconnect path with its own wording; no new engine state.
 - **Desktop did not change** beyond accepted items (MOB3 pixel diff, `audit/MOB3/diff.md`): the 1px checkbox shift, the coverage-grid label column at 64px, and 11px to 12px text on the Contacts filter labels, Shifts status pills and Pick grid labels. The lead accepted the 12px change on desktop (easier to read, a 1 to 3px shift). The shortcut hint and inbox badge stay 10px on desktop (12px only under 1024px).
 - **PWA:** manifest `start_url: "/"`, standalone, no orientation lock (landscape is allowed), `any` and `maskable` icons, iOS status bar style `black` (opaque, so the fixed top bar needs no notch padding).
+
+## 2026-11-23: Pace outbound dials at 5 CPS per org (Telnyx CPS surcharge)
+- **Why:** from Dec 1, 2026 Telnyx bills Voice API outbound on the monthly p95 of hourly peak CPS, first 5 free. HyperDial re-dials all lines after every connected call, so bursts above 5 recur every dialing hour and are not "rare outliers".
+- **Rolling window, not a fixed per-second counter:** a fixed counter lets a misaligned second see twice the limit; a fixed gap (an earlier draft used 0.3 s) slows a 10-line redial for no reason. A rolling 1.1 s window lets the first 5 go at once and only delays the excess.
+- **Per org, default 5, configurable (`org_telephony.dial_cps_limit`):** each org pays its own Telnyx account, so each gets its own free 5. Raising it is a spend decision ($12 per extra CPS a month).
+- **Fails open** on an RPC error: a pacing outage should cost a small surcharge, never stop dialing.
+
+## 2026-11-25: Lengthen the missed-call (abandon) message to about 8-9 seconds
+Telnyx bills every connected call of 6 seconds or less once they pass 15% of a month's connected
+calls. A parallel-dial loser that was answered heard a ~4s message and was hung up, so nearly every
+such leg landed under 6s. The message now runs about 8-9s and tells the person they can call back.
+Rejected: padding machine calls with silence to cross 6s (games the carrier metric). Machine legs
+with no voicemail recording still hang up at detection; the fix there is configuration (voicemail
+drop on every attempt, with a recording), not code. Measure with telnyx-short-call-measure.sql.
+
+## 2026-11-29: Spoken voicemail when no recording exists; no silent holds
+Machine legs whose campaign wants a voicemail but has no uploaded recording used to be hung up
+2-4 s after answer, landing under Telnyx's 6-second short-call line. They now get a ~7-7.5 s
+text-to-speech voicemail at greeting end. Considered and rejected: holding answered calls in
+silence for ~10 s before hanging up. Telnyx support's Nov 28 reply asked customers to address
+early disconnects "rather than artificially extending calls", and dead air on a live person is a
+worse experience than the message it replaces.
+
+
+## 2026-11-29: Drop messages sized to about 7.5 s
+Ayman chose about 7.5 s (not 10) for how long a deliberately dropped answered call lasts. Both
+`abandonMessage` and `spokenVoicemailMessage` are 17-21 words; with answer-to-speak and
+speak-to-hangup latency that lands around 7.5 s, about 1.5 s clear of the 6 s line. A test pins
+the word count so a rewrite can't quietly shrink it. Real Polly timing is unmeasured: check call
+durations after the first live session.
