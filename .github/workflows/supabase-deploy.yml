@@ -1,15 +1,18 @@
 # Supabase deploys from GitHub, so a deploy no longer needs a signed-in laptop.
 #
-# Two secrets, added once in the repo's Settings > Secrets and variables > Actions:
+# One secret, in the repo's Settings > Secrets and variables > Actions:
 #   SUPABASE_ACCESS_TOKEN  a Supabase personal access token (supabase.com > Account > Access Tokens)
-#   SUPABASE_DB_PASSWORD   the production database password
+# No database password: migrations go through the Management API's SQL endpoint
+# (scripts/ci/supabase-migrations.sh), and function deploys only need the token.
 #
 # Safe default:
 # - Every push to main that touches supabase/** runs the read-only "plan" job: it lists the
 #   migrations a push would apply and the function folders that changed. It changes nothing.
 # - Changing production only happens from a manual run (Actions > Supabase deploy > Run
-#   workflow), where you name the migrations you expect and the functions to deploy. The run
-#   stops before touching anything if the pending migrations are not exactly the ones you named.
+#   workflow), where you name the migrations and the functions to deploy. Only the named
+#   migrations are applied, in order; the run stops before touching anything if one of them is
+#   not pending. Other pending migrations are left alone (some are held back on purpose, e.g.
+#   20261102190100, the H21 view-as switch).
 # - telnyx-webhook is always deployed with --no-verify-jwt (CLAUDE.md hard constraint).
 name: Supabase deploy
 
@@ -22,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       migrations:
-        description: 'Pending migrations you expect to apply (timestamps or file names, comma-separated). Empty = apply none; the run stops if any are pending.'
+        description: 'Pending migrations to apply (timestamps or file names, comma-separated). Only these are applied. Empty = apply none.'
         type: string
         default: ''
       functions:
@@ -41,7 +44,6 @@ env:
   # Production project (also in vercel.json's /api/v1 rewrite). Not a secret.
   SUPABASE_PROJECT_REF: lahordgefwsiqzvbfpyp
   SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-  SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
 
 jobs:
   plan:
@@ -58,33 +60,19 @@ jobs:
       - name: Check secrets
         id: secrets
         run: |
-          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$SUPABASE_DB_PASSWORD" ]; then
-            echo "::warning::SUPABASE_ACCESS_TOKEN and SUPABASE_DB_PASSWORD are not set yet, so nothing can be checked or deployed."
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::warning::SUPABASE_ACCESS_TOKEN is not set yet, so nothing can be checked or deployed."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: supabase/setup-cli@v1
-        if: steps.secrets.outputs.ready == 'true'
-        with:
-          version: latest
-
-      - name: Link project
-        if: steps.secrets.outputs.ready == 'true'
-        run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
-
-      - name: Migration list
-        if: steps.secrets.outputs.ready == 'true'
-        run: supabase migration list --linked
-
-      - name: Pending migrations (dry run)
+      - name: Pending migrations (read-only)
         id: pending
         if: steps.secrets.outputs.ready == 'true'
         run: |
-          out=$(supabase db push --dry-run --linked --password "$SUPABASE_DB_PASSWORD" 2>&1) || { echo "$out"; exit 1; }
-          echo "$out"
-          pending=$(echo "$out" | grep -oE '[0-9]{14}_[A-Za-z0-9_]+\.sql' | grep -oE '^[0-9]{14}' | sort -u | tr '\n' ' ' | sed 's/ $//')
+          pending=$(scripts/ci/supabase-migrations.sh pending | tr '\n' ' ' | sed 's/ $//')
+          echo "Pending: ${pending:-none}"
           echo "pending=$pending" >> "$GITHUB_OUTPUT"
           {
             echo "### Pending migrations"
@@ -113,7 +101,7 @@ jobs:
       - name: Require secrets
         if: needs.plan.outputs.ready != 'true'
         run: |
-          echo "::error::Add SUPABASE_ACCESS_TOKEN and SUPABASE_DB_PASSWORD in the repo's Actions secrets first."
+          echo "::error::Add SUPABASE_ACCESS_TOKEN in the repo's Actions secrets first."
           exit 1
 
       - uses: actions/checkout@v4
@@ -122,30 +110,32 @@ jobs:
         with:
           version: latest
 
-      - name: Link project
-        run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
-
-      - name: Check pending migrations match what you named
+      - name: Check the named migrations are pending
         env:
           PENDING: ${{ needs.plan.outputs.pending }}
           EXPECTED_INPUT: ${{ inputs.migrations }}
         run: |
           expected=$(echo "$EXPECTED_INPUT" | grep -oE '[0-9]{14}' | sort -u | tr '\n' ' ' | sed 's/ $//')
           pending=$(echo "$PENDING" | tr ' ' '\n' | grep -E '^[0-9]{14}$' | sort -u | tr '\n' ' ' | sed 's/ $//')
-          echo "Pending:  ${pending:-none}"
-          echo "Expected: ${expected:-none}"
-          if [ "$pending" != "$expected" ]; then
-            echo "::error::Pending migrations (${pending:-none}) are not exactly the ones named (${expected:-none}). Nothing was changed."
-            exit 1
-          fi
+          echo "Pending: ${pending:-none}"
+          echo "Named:   ${expected:-none}"
+          for v in $expected; do
+            if ! echo " $pending " | grep -q " $v "; then
+              echo "::error::$v is not pending (already applied, or no such file). Nothing was changed."
+              exit 1
+            fi
+          done
+          for v in $pending; do
+            echo " $expected " | grep -q " $v " || echo "::notice::$v is pending and was not named, so it is left alone."
+          done
 
       - name: Apply migrations
         if: inputs.migrations != ''
+        env:
+          EXPECTED_INPUT: ${{ inputs.migrations }}
         run: |
-          yes | supabase db push --linked --password "$SUPABASE_DB_PASSWORD"
-          left=$(supabase db push --dry-run --linked --password "$SUPABASE_DB_PASSWORD" 2>&1 | grep -oE '[0-9]{14}_[A-Za-z0-9_]+\.sql' || true)
-          if [ -n "$left" ]; then echo "::error::Still pending after push: $left"; exit 1; fi
-          supabase migration list --linked
+          # Applied in timestamp order, each in its own transaction, then checked as recorded.
+          scripts/ci/supabase-migrations.sh apply $(echo "$EXPECTED_INPUT" | grep -oE '[0-9]{14}' | sort -u)
 
       - name: Deploy functions
         if: inputs.functions != ''
