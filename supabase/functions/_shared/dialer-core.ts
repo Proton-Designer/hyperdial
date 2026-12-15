@@ -486,17 +486,15 @@ export interface LeadOutcomeUpdate {
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_INTERVAL_MS = 2 * 60 * 60 * 1000; // 2h
-const DROPPED_OR_ABANDONED_RETRY_INTERVAL_MS = 15 * 60 * 1000; // 15min
 
 /**
- * Design §4.2's outcome table. `dropped` does not increment attempts ("the person
- * was rung only because of our parallelism"); `abandoned` does, at the same
- * short 15-minute retry as `dropped` (its "high priority" is achieved purely by
- * that short interval sorting ahead of normal retries under `ORDER BY attempts
- * ASC, next_attempt_at ASC, position ASC` -- no separate priority column exists,
- * or is needed). `failed` exhausts unconditionally. `connected` leaves `status` to
- * the disposition step and only bumps attempts. Every attempts-incrementing branch
- * re-checks `attempts >= maxAttempts` and exhausts instead of requeuing when true.
+ * Design §4.2's outcome table, as amended Dec 15 2026 (20261215190000_dropped_leads_wait_their_turn):
+ * `dropped` and `abandoned` (parallel-dial losers) are ordinary attempts -- +1 attempt and the
+ * normal retry interval, the same as `no_answer`. They used to come straight back at the front of
+ * the queue, which re-rang the same people back to back. `failed` exhausts unconditionally.
+ * `connected` leaves `status` to the disposition step and only bumps attempts. Every
+ * attempts-incrementing branch re-checks `attempts >= maxAttempts` and exhausts instead of
+ * requeuing when true. The live write is `apply_leg_outcome` (SQL); this is its unit-tested twin.
  */
 export function leadOutcomeUpdate(
   outcome: LegOutcome,
@@ -521,11 +519,9 @@ export function leadOutcomeUpdate(
     case 'busy':
     case 'machine':
     case 'voicemail_left':
-      return queuedOrExhausted(lead.attempts + 1, retryIntervalMs);
     case 'dropped':
-      return queuedOrExhausted(lead.attempts, DROPPED_OR_ABANDONED_RETRY_INTERVAL_MS);
     case 'abandoned':
-      return queuedOrExhausted(lead.attempts + 1, DROPPED_OR_ABANDONED_RETRY_INTERVAL_MS);
+      return queuedOrExhausted(lead.attempts + 1, retryIntervalMs);
     case 'failed':
       return { status: 'exhausted', attempts: lead.attempts, next_attempt_at: null };
     case 'connected':

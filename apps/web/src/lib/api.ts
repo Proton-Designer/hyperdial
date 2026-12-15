@@ -4791,6 +4791,9 @@ export interface SubmitDispositionInput {
   zips?: string[];
   /** TASK-G13: optional per-call top objection (same six keys as the shift survey). */
   topObjection?: TopObjection;
+  /** "Save & end session": save this disposition and end the session instead of dialing the
+   *  next batch. */
+  endSession?: boolean;
 }
 
 export interface SubmitDispositionResult {
@@ -4799,6 +4802,9 @@ export interface SubmitDispositionResult {
   /** How many new legs the post-submit refill dialed (0 is normal -- most refills find nothing
    *  newly due, or the session already left 'dialing' again before this ran). */
   dialed: number;
+  /** True when the session ended with this submission (the agent's own "Save & end session", or
+   *  a manager's deferred end request taking effect). Older backends omit it. */
+  sessionEnded?: boolean;
 }
 
 /** Called by WrapUpModal once the agent submits the mandatory wrap-up form. */
@@ -4816,6 +4822,7 @@ export async function submitDisposition(
       licenseNumber: input.licenseNumber,
       zips: input.zips,
       topObjection: input.topObjection,
+      endSession: input.endSession,
     }),
   });
   const data = await res.json();
