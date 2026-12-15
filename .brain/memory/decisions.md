@@ -2062,3 +2062,16 @@ Ayman chose about 7.5 s (not 10) for how long a deliberately dropped answered ca
 speak-to-hangup latency that lands around 7.5 s, about 1.5 s clear of the 6 s line. A test pins
 the word count so a rewrite can't quietly shrink it. Real Polly timing is unmeasured: check call
 durations after the first live session.
+
+## 2026-12-15: Parallel-dial losers wait their turn; "Submit & end session" after a call
+- **Repeat rings (Rayan's live sessions):** when one leg of a batch won, the others were requeued
+  due now, flagged `priority_requeue` (sorted first) and not counted, so the next refill re-rang
+  the same people, up to five times in a row. Now a `dropped`/`abandoned` leg counts as an attempt
+  and follows the normal retry path (default 120 min), with `max_attempts` still the ceiling.
+  Chosen over "uncounted but with a cooldown": a ring is a ring from the person's side, and an
+  uncounted lead could still be rung forever. Cost: leads reach `max_attempts` sooner on
+  high-line campaigns. Reverses TASK-T8 decision 1 / QUE-4's "queue them first".
+- **End session from wrap-up:** reuses submit_disposition's deferred-stop branch (flag set before
+  the RPC) instead of a stop after it, because a stop issued after the RPC can race a refill and
+  ring people only to hang up on them. No SQL change needed for this half.
+

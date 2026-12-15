@@ -5,7 +5,7 @@ layer: L2
 type: domain
 status: canonical
 owner: maintainer
-updated: 2026-09-27
+updated: 2026-12-15
 sources:
   - supabase/functions/_shared/dialer-core.ts
   - supabase/functions/_shared/dialer-engine.ts
@@ -176,7 +176,14 @@ them anymore — see "Not covered here" for what's actually dead versus still re
    TERMINAL event (most notably the leg's own `call.hangup`) used to leave it stuck non-terminal
    forever. Exercised live with two genuinely concurrent (not sequentially-awaited) HTTP requests
    in `dialer-sim.ts`'s step 7.
-7. **`wrap_up` → `dialing`** has no dedicated HTTP endpoint for THAT transition specifically --
+7. **"Submit & end session"** (Dec 15 2026): `WrapUpModal`'s second button sends
+   `endSession: true` to `dialer-session-disposition`, which sets `remote_stop_requested_at/_by`
+   (the agent's own id) before `submit_disposition` runs, so the RPC moves the session
+   `wrap_up` → `stopped` in the same transaction as the disposition (reusing TASK-M5-B2's
+   deferred-stop branch) and no batch dials. The endpoint then clears the `remote_end_by_manager`
+   pause_reason that branch stamps, skips the manager audit row, and returns `sessionEnded: true`.
+   A refused disposition takes the flag back off.
+8. **`wrap_up` → `dialing`** has no dedicated HTTP endpoint for THAT transition specifically --
    `submit_disposition` (SQL, TASK-P3-E1) does it directly as part of the same call that writes
    the disposition, then `dialer-session-disposition/index.ts` calls `refillSession`.
    `resumeToDialing` (`_shared/dialer-engine.ts`) is the shared primitive both that path and
@@ -222,7 +229,13 @@ logic has to live inside the exact same atomic writes those functions already do
   own upsert step exactly, then tags the GHL contact `nurture` (a hardcoded string, deliberately
   not configurable yet — "keep it minimal" per the task's own words; F-P2 is expected to make it
   editable).
-- **BUG-3/QUE-4 (loser requeue)**: `apply_leg_outcome`'s `dropped`/`abandoned` branch (legs that
+- **Superseded Dec 15 2026 (`20261215190000_dropped_leads_wait_their_turn.sql`):** a
+  `dropped`/`abandoned` loser is now an ordinary attempt: +1 attempt, counted against
+  `max_attempts`, retried through the same path as `no_answer` (a `campaign_retry_rules` row keyed
+  on the outcome if one exists, else `retry_interval_minutes`, default 120). `priority_requeue` is
+  no longer set by anything. The old rule below re-rang the same people on the very next refill,
+  some five times in a row (Rayan's live sessions). Kept below for history.
+- **BUG-3/QUE-4 (loser requeue, superseded -- see above)**: `apply_leg_outcome`'s `dropped`/`abandoned` branch (legs that
   lost the claim race to another leg in the same batch, or were abandoned after `handleWin`) now
   sets `next_attempt_at = now()` (was `+15 minutes`) and a new `campaign_leads.priority_requeue`
   boolean to true — consulted by `claim_next_leads`' own `ORDER BY` as a tier right after
@@ -315,9 +328,8 @@ trailing params), so the old 6-arg overload is explicitly `drop function`-ed fir
   real case without needing to persist the flag.
 - **Judgment calls on the outcome table (design §4.2), logged so nobody re-derives them
   differently:** `call_rejected` exhausts the lead permanently (a callee decline counts as a
-  real, final "no"). `dropped` never increments `attempts` (the lead was only rung because of our
-  own parallelism, not a real attempt reaching them) — it can requeue indefinitely, every 15
-  minutes, which is intentional.
+  real, final "no"). `dropped`/`abandoned` count as attempts and wait the normal retry interval
+  (Dec 15 2026; they used to requeue immediately and uncounted, which re-rang people back to back).
 - **Testing against a mock Telnyx server needs `host.docker.internal`, not `127.0.0.1`.**
   `supabase functions serve` runs the edge runtime inside its own Docker container — found live
   while building `scripts/dev/dialer-sim.ts`: pointing `TELNYX_API_BASE` at `127.0.0.1` resolved

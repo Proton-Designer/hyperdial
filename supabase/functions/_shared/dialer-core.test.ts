@@ -684,28 +684,19 @@ Deno.test(
   }
 );
 
-Deno.test('leadOutcomeUpdate: dropped -> queued, +0 attempts, +15min', () => {
-  assertEquals(
-    leadOutcomeUpdate('dropped', { status: 'in_flight', attempts: 1 }, CAMPAIGN_DEFAULTS, NOW),
-    {
-      status: 'queued',
-      attempts: 1,
-      next_attempt_at: new Date(NOW.getTime() + 15 * 60 * 1000).toISOString(),
-    }
-  );
-});
-
 Deno.test(
-  'leadOutcomeUpdate: abandoned -> queued, +1 attempt, +15min (high priority via the short interval)',
+  'leadOutcomeUpdate: dropped/abandoned -> queued, +1 attempt, normal retry interval (not right away)',
   () => {
-    assertEquals(
-      leadOutcomeUpdate('abandoned', { status: 'in_flight', attempts: 0 }, CAMPAIGN_DEFAULTS, NOW),
-      {
-        status: 'queued',
-        attempts: 1,
-        next_attempt_at: new Date(NOW.getTime() + 15 * 60 * 1000).toISOString(),
-      }
-    );
+    for (const outcome of ['dropped', 'abandoned'] as const) {
+      assertEquals(
+        leadOutcomeUpdate(outcome, { status: 'in_flight', attempts: 0 }, CAMPAIGN_DEFAULTS, NOW),
+        {
+          status: 'queued',
+          attempts: 1,
+          next_attempt_at: new Date(NOW.getTime() + 2 * 60 * 60 * 1000).toISOString(),
+        }
+      );
+    }
   }
 );
 
@@ -744,11 +735,10 @@ Deno.test(
   }
 );
 
-Deno.test(
-  'leadOutcomeUpdate: dropped never exhausts on its own (+0), even if attempts was already at max',
-  () => {
+Deno.test('leadOutcomeUpdate: dropped/abandoned count toward max_attempts and exhaust', () => {
+  for (const outcome of ['dropped', 'abandoned'] as const) {
     assertEquals(
-      leadOutcomeUpdate('dropped', { status: 'in_flight', attempts: 3 }, CAMPAIGN_DEFAULTS, NOW),
+      leadOutcomeUpdate(outcome, { status: 'in_flight', attempts: 2 }, CAMPAIGN_DEFAULTS, NOW),
       {
         status: 'exhausted',
         attempts: 3,
@@ -756,7 +746,7 @@ Deno.test(
       }
     );
   }
-);
+});
 
 Deno.test(
   'leadOutcomeUpdate: respects a campaign-configured max_attempts and retry_interval',

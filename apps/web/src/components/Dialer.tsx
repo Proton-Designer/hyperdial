@@ -39,7 +39,9 @@ import {
   ReconnectAlreadyInFlightError,
   LiveCallInProgressError,
   recordManualCall,
+  submitDisposition,
   type CampaignWithStats,
+  type SubmitDispositionInput,
 } from '@/lib/api';
 import { playConnectChime } from '@/lib/dialerSoundCue';
 import {
@@ -1004,10 +1006,25 @@ function DialerBody({
   // ACTIVE_SESSION_STATES excludes 'stopped', so polling has already stopped by the time this
   // fires -- reset the same local state handleParallelStop's own self-service path already does,
   // so the view doesn't sit frozen on a dead session with no explanation.
+  //
+  // The intern's own "Submit & end session" (WrapUpModal) goes through the same stop branch of
+  // submit_disposition, and the backend clears that sentinel right after. selfEndingSessionRef
+  // keeps a poll that lands in that brief gap from announcing it as a manager's end.
+  const selfEndingSessionRef = useRef(false);
+  const submitWrapUp = useCallback(async (input: SubmitDispositionInput) => {
+    if (input.endSession) selfEndingSessionRef.current = true;
+    try {
+      return await submitDisposition(input);
+    } catch (e) {
+      selfEndingSessionRef.current = false;
+      throw e;
+    }
+  }, []);
   useEffect(() => {
     if (
       parallelSession.session?.state === 'stopped' &&
-      parallelSession.session.pause_reason === 'remote_end_by_manager'
+      parallelSession.session.pause_reason === 'remote_end_by_manager' &&
+      !selfEndingSessionRef.current
     ) {
       setRestoredParallelContext(null);
       onClearParallelContext?.();
@@ -1327,7 +1344,8 @@ function DialerBody({
                 onToggleRaiseHand={() => void handleToggleRaiseHand()}
               />
               {/* wrap_up (TASK-L2b): the modal is the ONLY way out (no "Continue" bypass) --
-                submit_disposition (SQL) moves the session wrap_up -> dialing itself; onSubmitted
+                submit_disposition (SQL) moves the session wrap_up -> dialing itself (or to
+                'stopped' for "Submit & end session", Dec 15 2026); onSubmitted
                 just re-polls so this component naturally stops rendering once the session has
                 moved on. Deriving `wrapUpLeg` purely from the current legs snapshot (not from
                 having "seen" the call go live) is what makes a page refresh mid-wrap_up correctly
@@ -1339,8 +1357,16 @@ function DialerBody({
                   legId={parallelSession.wrapUpLeg.legId}
                   contact={parallelSession.wrapUpLeg.contact}
                   callDurationSeconds={parallelSession.wrapUpLeg.callDurationSeconds}
-                  onSubmitted={() => {
+                  submitWrapUp={submitWrapUp}
+                  onSubmitted={(result) => {
                     void parallelSession.loadSession(parallelSession.session!.id);
+                    if (result.sessionEnded && selfEndingSessionRef.current) {
+                      // "Submit & end session": same reset as handleParallelStop's own path.
+                      setRestoredParallelContext(null);
+                      onClearParallelContext?.();
+                      toast.success('Saved. Session ended');
+                    }
+                    selfEndingSessionRef.current = false;
                   }}
                 />
               )}

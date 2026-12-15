@@ -2,7 +2,7 @@ import { parseTopObjection } from '../_shared/call-objection.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeaders, corsPreflightResponse } from '../_shared/cors.ts';
 import { requireTelnyxOrgRole } from '../_shared/telnyx-org-context.ts';
-import { refillSession } from '../_shared/dialer-engine.ts';
+import { refillSession, stopSession } from '../_shared/dialer-engine.ts';
 import { readJsonBody } from '../_shared/http-json.ts';
 import { logOrgAction } from '../_shared/audit.ts';
 import { isSessionTakenOver, isLegTakenOverByManager } from '../_shared/coaching-core.ts';
@@ -46,6 +46,9 @@ interface SubmitDispositionBody {
   zips?: string[];
   /** TASK-G13: optional per-call top objection; one of the six shift-survey keys. */
   topObjection?: string;
+  /** Dec 15 2026 (Rayan): "Save & end session" on the after-call screen. Saves this disposition
+   *  and ends the session instead of dialing the next batch. See the endSession block below. */
+  endSession?: boolean;
 }
 
 function jsonResponse(status: number, payload: Record<string, unknown>): Response {
@@ -150,6 +153,29 @@ Deno.serve(async (req) => {
       }
     }
 
+    // "Save & end session": reuse the deferred-stop path submit_disposition already has
+    // (MISSION-5 TASK-M5-B2). Flagging the session BEFORE the RPC lets submit_disposition move it
+    // wrap_up -> stopped in the same transaction that writes the disposition, so it never passes
+    // through 'dialing' and nothing can start a new batch in between (a stop issued after the RPC
+    // could race a refill and ring people only to hang up on them). Only flags a session that is
+    // in wrap_up with no stop request already pending (a manager's own pending request wins).
+    const endSession = body.endSession === true;
+    let selfStopFlagged = false;
+    if (endSession) {
+      const { data: flagged, error: flagError } = await supabase
+        .from('dial_sessions')
+        .update({
+          remote_stop_requested_at: new Date().toISOString(),
+          remote_stop_requested_by: user.id,
+        })
+        .eq('id', session.id)
+        .eq('state', 'wrap_up')
+        .is('remote_stop_requested_at', null)
+        .select('id');
+      if (flagError) return jsonResponse(500, { error: flagError.message });
+      selfStopFlagged = (flagged ?? []).length > 0;
+    }
+
     const { data, error: rpcError } = await supabase
       .rpc('submit_disposition', {
         p_leg: legId,
@@ -164,6 +190,15 @@ Deno.serve(async (req) => {
       })
       .single();
     if (rpcError) {
+      if (selfStopFlagged) {
+        // The disposition was refused (e.g. a required field), so nothing ended: take our flag
+        // back off, or the agent's next plain Submit would end the session too.
+        await supabase
+          .from('dial_sessions')
+          .update({ remote_stop_requested_at: null, remote_stop_requested_by: null })
+          .eq('id', session.id)
+          .eq('remote_stop_requested_by', user.id);
+      }
       return jsonResponse(400, { error: rpcError.message });
     }
 
@@ -178,9 +213,39 @@ Deno.serve(async (req) => {
     const remoteStopRequestedBy = (data as { remote_stop_requested_by: string | null })
       .remote_stop_requested_by;
 
-    const { dialed } = await refillSession(supabase, orgId, sessionId);
+    // The agent ended their own session from the after-call screen: submit_disposition applied
+    // our flag. Its shared stop branch stamps pause_reason 'remote_end_by_manager' (the client
+    // shows "ended by a manager" for that), so clear it -- this was the agent's own choice, and it
+    // is not a manager's remote end for the audit log either.
+    const selfEnded = selfStopFlagged && remoteStopApplied && remoteStopRequestedBy === user.id;
+    if (selfEnded) {
+      await supabase
+        .from('dial_sessions')
+        .update({ pause_reason: null })
+        .eq('id', sessionId)
+        .eq('state', 'stopped');
+    }
 
-    if (remoteStopApplied && remoteStopRequestedBy) {
+    let sessionEnded = remoteStopApplied;
+    if (endSession && !remoteStopApplied) {
+      // Not in wrap_up when asked (e.g. a supervisor-takeover leg, whose session is 'paused'), so
+      // the flag was never set: end it directly. force=false still refuses if a prospect is live.
+      if (selfStopFlagged) {
+        await supabase
+          .from('dial_sessions')
+          .update({ remote_stop_requested_at: null, remote_stop_requested_by: null })
+          .eq('id', session.id)
+          .eq('remote_stop_requested_by', user.id);
+      }
+      const stopped = await stopSession(supabase, orgId, sessionId, false);
+      sessionEnded = stopped.ok;
+    }
+
+    const { dialed } = sessionEnded
+      ? { dialed: 0 }
+      : await refillSession(supabase, orgId, sessionId);
+
+    if (remoteStopApplied && remoteStopRequestedBy && !selfEnded) {
       await logOrgAction(supabase, {
         orgId,
         actorUserId: remoteStopRequestedBy,
@@ -191,7 +256,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    return jsonResponse(200, { ok: true, sessionId, alreadySubmitted, dialed });
+    return jsonResponse(200, { ok: true, sessionId, alreadySubmitted, dialed, sessionEnded });
   } catch (err) {
     console.error('dialer-session-disposition error:', err);
     return jsonResponse(500, { error: String(err) });

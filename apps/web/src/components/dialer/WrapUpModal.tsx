@@ -242,6 +242,8 @@ export function WrapUpModal({
   const [zipsRaw, setZipsRaw] = useState('');
   const [topObjection, setTopObjection] = useState<TopObjection | ''>('');
   const [submitting, setSubmitting] = useState(false);
+  /** Which button started the in-flight submit, for its own "Saving…" label. */
+  const [endingSession, setEndingSession] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const modalRef = useRef<HTMLDivElement>(null);
@@ -311,7 +313,9 @@ export function WrapUpModal({
 
   const canSubmit = selected !== null && callbackValid && requiredFieldsValid && !submitting;
 
-  const handleSubmit = async () => {
+  /** `endSession`: "Save & end session" -- the backend saves this disposition and ends the
+   *  session instead of dialing the next batch. Same validation as a plain Submit. */
+  const handleSubmit = async (endSession = false) => {
     if (!selected || submitting) return;
     // Re-check at submit time, not just at whatever render last computed `callbackValid` (review
     // finding, MINOR): a callback time that was valid when picked can become past while the form
@@ -334,6 +338,7 @@ export function WrapUpModal({
       return;
     }
     setSubmitting(true);
+    setEndingSession(endSession);
     setSubmitError(null);
     try {
       const result = await submitWrapUp({
@@ -344,6 +349,7 @@ export function WrapUpModal({
         licenseNumber: needsLicenseNumber ? licenseNumber.trim() : undefined,
         zips: needsZips ? zipsList : undefined,
         topObjection: topObjection || undefined,
+        endSession: endSession || undefined,
       });
       onSubmitted(result);
       // Deliberately do not reset local state here: the parent unmounts this component once
@@ -625,18 +631,29 @@ export function WrapUpModal({
         </div>
 
         <div className="border-t border-border-subtle p-4">
-          <Button
-            type="button"
-            variant="primary"
-            onClick={() => void handleSubmit()}
-            disabled={!canSubmit}
-            className="w-full"
-          >
-            {submitting ? 'Submitting…' : 'Submit (Enter)'}
-          </Button>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button
+              type="button"
+              variant="primary"
+              onClick={() => void handleSubmit()}
+              disabled={!canSubmit}
+              className="w-full sm:flex-1"
+            >
+              {submitting && !endingSession ? 'Submitting…' : 'Submit & keep dialing (Enter)'}
+            </Button>
+            <Button
+              type="button"
+              variant="fe-secondary"
+              onClick={() => void handleSubmit(true)}
+              disabled={!canSubmit}
+              className="w-full sm:flex-1"
+            >
+              {submitting && endingSession ? 'Ending session…' : 'Submit & end session'}
+            </Button>
+          </div>
           <p className="text-xs text-text-muted mt-2 text-center">
             Press 1-9 to pick a disposition, Enter to submit. This call must be dispositioned before
-            the next batch dials.
+            the next batch dials, or end the session here instead.
           </p>
         </div>
       </div>
