@@ -14,6 +14,7 @@ import {
 } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { LogCloseModal } from './LogCloseModal';
+import { ReconnectAudioButton } from './ReconnectAudio';
 import { OBJECTION_LABEL, OBJECTION_ORDER } from '@/components/shifts/clockModel';
 
 /** TASK-F-T2 (REC-5): the recording may still be processing when this modal opens (the
@@ -79,6 +80,10 @@ export interface WrapUpModalProps {
   contact: { id: string | null; name: string; phone: string };
   callDurationSeconds?: number;
   onSubmitted: (result: SubmitDispositionResult) => void;
+  /** Reconnect-audio fix: one-click re-join of the agent's audio, offered here so a rep who hears nothing can fix it
+   *  without leaving the disposition screen. Omitted by the dev harness. */
+  onReconnectAudio?: () => void;
+  reconnectingAudio?: boolean;
   /** Test/dev-only overrides (default to the real api.ts calls) -- lets the dev fixture harness
    * (apps/web/src/dev/WrapUpModalHarness.tsx) render this against fixture data with no live
    * session, DB, or edge function, instead of monkeypatching the network layer. L2b's real
@@ -229,6 +234,8 @@ export function WrapUpModal({
   contact,
   callDurationSeconds,
   onSubmitted,
+  onReconnectAudio,
+  reconnectingAudio = false,
   loadDispositions = listDispositions,
   submitWrapUp = submitDisposition,
   loadHistory = listContactDispositionHistory,
@@ -457,17 +464,21 @@ export function WrapUpModal({
               <> · {formatDuration(callDurationSeconds)}</>
             )}
           </p>
-          {contact.id && (
-            <Button
-              type="button"
-              variant="fe-secondary"
-              size="sm"
-              className="mt-3"
-              onClick={() => setShowLogClose(true)}
-            >
-              Log close
-            </Button>
-          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {contact.id && (
+              <Button
+                type="button"
+                variant="fe-secondary"
+                size="sm"
+                onClick={() => setShowLogClose(true)}
+              >
+                Log close
+              </Button>
+            )}
+            {onReconnectAudio && (
+              <ReconnectAudioButton onReconnect={onReconnectAudio} busy={reconnectingAudio} />
+            )}
+          </div>
         </div>
 
         <div className="p-4 space-y-4 min-h-0 flex-1 overflow-y-auto md:max-h-[70vh]">

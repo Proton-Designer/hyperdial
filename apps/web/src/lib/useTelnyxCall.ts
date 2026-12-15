@@ -3,6 +3,7 @@ import { isViewOnly } from './viewAsFlag';
 import { TelnyxRTC } from '@telnyx/webrtc';
 import { getWebrtcCredentials } from './api';
 import { telnyxErrorToError } from './webrtcRetry';
+import type { AudioSnapshot, PeerState } from './audioHealth';
 
 export type CallState = 'idle' | 'dialing' | 'ringing' | 'connected' | 'ended';
 
@@ -139,6 +140,12 @@ export function useTelnyxCall(options: UseTelnyxCallOptions = {}) {
   const [isReady, setIsReady] = useState(false);
   const clientRef = useRef<TelnyxRTC | null>(null);
   const activeCallRef = useRef<{ hangup: () => void } | null>(null);
+  /** Reconnect-audio fix: the signalling WebSocket's own state. Before this, a socket that died after
+   *  `telnyx.ready` (a background tab's keepalive stalls, a network change) was never noticed -- `isReady` stayed true
+   *  and the client sat there dead. null = no client yet. */
+  const socketOpenRef = useRef<boolean | null>(null);
+  const callStateRef = useRef<CallState>('idle');
+  callStateRef.current = callState;
   /** TASK-I1 (INB-2): an inbound-routing invite (`step:'intern'`) is neither auto-answered nor
    *  auto-rejected -- it's surfaced here for the incoming-call banner (Dialer.tsx) to let the
    *  human Answer/Decline. Cleared on answer/decline or if the OTHER side hangs up first (the
@@ -258,9 +265,19 @@ export function useTelnyxCall(options: UseTelnyxCallOptions = {}) {
             if (settled) return;
             settled = true;
             clearTimeout(timeoutId);
+            socketOpenRef.current = true;
             setIsReady(true);
             setIsConnecting(false);
             resolve();
+          })
+          .on('telnyx.socket.open', () => {
+            socketOpenRef.current = true;
+          })
+          .on('telnyx.socket.close', () => {
+            socketOpenRef.current = false;
+          })
+          .on('telnyx.socket.error', () => {
+            socketOpenRef.current = false;
           })
           .on('telnyx.error', (err: unknown) => {
             if (settled) return;
@@ -479,9 +496,26 @@ export function useTelnyxCall(options: UseTelnyxCallOptions = {}) {
     if (clientRef.current) {
       clientRef.current.disconnect();
       clientRef.current = null;
+      socketOpenRef.current = null;
       setIsReady(false);
     }
   }, []);
+
+  /** Reconnect-audio fix: throw the (possibly dead) client away and register a fresh one, so the server's next agent-leg
+   *  dial has a live browser registration to land on. */
+  const reopenLine = useCallback(async () => {
+    if (clientRef.current) {
+      try {
+        clientRef.current.disconnect();
+      } catch {
+        // already dead
+      }
+      clientRef.current = null;
+      socketOpenRef.current = null;
+      setIsReady(false);
+    }
+    await connect();
+  }, [connect]);
 
   const dial = useCallback(
     async (toNumber: string, callerId: string) => {
@@ -521,6 +555,69 @@ export function useTelnyxCall(options: UseTelnyxCallOptions = {}) {
     },
     [isReady, connect]
   );
+
+  /** Reconnect-audio fix: what the browser can see about the call audio right now, for `evaluateAudio`. */
+  const getAudioSnapshot = useCallback((): AudioSnapshot => {
+    const call = activeCallRef.current as {
+      peer?: { instance?: { connectionState?: string } };
+      remoteStream?: MediaStream | null;
+      localStream?: MediaStream | null;
+    } | null;
+    const el =
+      typeof document !== 'undefined' && optionsRef.current.remoteElementId
+        ? (document.getElementById(optionsRef.current.remoteElementId) as HTMLAudioElement | null)
+        : null;
+    const streamOnElement = el?.srcObject instanceof MediaStream ? el.srcObject : null;
+    const audioTracks = [
+      ...(call?.remoteStream?.getAudioTracks() ?? streamOnElement?.getAudioTracks() ?? []),
+      ...(call?.localStream?.getAudioTracks() ?? []),
+    ];
+    const peerRaw = call?.peer?.instance?.connectionState;
+    const peers: PeerState[] = [
+      'new',
+      'connecting',
+      'connected',
+      'disconnected',
+      'failed',
+      'closed',
+    ];
+    return {
+      inCall: !!call && callStateRef.current === 'connected',
+      socketOpen: socketOpenRef.current,
+      element: el ? { hasStream: !!el.srcObject, paused: el.paused } : null,
+      tracks: audioTracks.map((t) => ({ readyState: t.readyState })),
+      peerState: peers.includes(peerRaw as PeerState) ? (peerRaw as PeerState) : null,
+    };
+  }, []);
+
+  /** Reconnect-audio fix: start the other side's audio again (a browser can pause it when the tab goes to the
+   *  background or another app takes the speaker). Resolves true when it is playing. */
+  const playRemoteAudio = useCallback(async (): Promise<boolean> => {
+    const id = optionsRef.current.remoteElementId;
+    const el = id ? (document.getElementById(id) as HTMLAudioElement | null) : null;
+    if (!el || !el.srcObject) return false;
+    try {
+      await el.play();
+      return !el.paused;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  /** Reconnect-audio fix: hang up THIS browser's leg only, on purpose. The server sees the agent leg end and moves the
+   *  session to paused_agent_lost with the customer still on the call -- the state its existing Reconnect understands.
+   *  That is how a browser that lost audio while the server thought it was fine gets back into the Reconnect path. */
+  const dropAgentLeg = useCallback(() => {
+    hangupRequestedRef.current = true;
+    const call = activeCallRef.current;
+    if (call) {
+      try {
+        call.hangup();
+      } catch {
+        // already torn down
+      }
+    }
+  }, []);
 
   const hangup = useCallback(() => {
     hangupRequestedRef.current = true;
@@ -602,6 +699,10 @@ export function useTelnyxCall(options: UseTelnyxCallOptions = {}) {
     dial,
     hangup,
     setMuted,
+    getAudioSnapshot,
+    playRemoteAudio,
+    dropAgentLeg,
+    reopenLine,
     beginAgentLegExpectation,
     endAgentLegExpectation,
     pendingInboundCall,
