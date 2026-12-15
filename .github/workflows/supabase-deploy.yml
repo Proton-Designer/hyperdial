@@ -1,0 +1,175 @@
+# Supabase deploys from GitHub, so a deploy no longer needs a signed-in laptop.
+#
+# Two secrets, added once in the repo's Settings > Secrets and variables > Actions:
+#   SUPABASE_ACCESS_TOKEN  a Supabase personal access token (supabase.com > Account > Access Tokens)
+#   SUPABASE_DB_PASSWORD   the production database password
+#
+# Safe default:
+# - Every push to main that touches supabase/** runs the read-only "plan" job: it lists the
+#   migrations a push would apply and the function folders that changed. It changes nothing.
+# - Changing production only happens from a manual run (Actions > Supabase deploy > Run
+#   workflow), where you name the migrations you expect and the functions to deploy. The run
+#   stops before touching anything if the pending migrations are not exactly the ones you named.
+# - telnyx-webhook is always deployed with --no-verify-jwt (CLAUDE.md hard constraint).
+name: Supabase deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/**'
+      - '.github/workflows/supabase-deploy.yml'
+  workflow_dispatch:
+    inputs:
+      migrations:
+        description: 'Pending migrations you expect to apply (timestamps or file names, comma-separated). Empty = apply none; the run stops if any are pending.'
+        type: string
+        default: ''
+      functions:
+        description: "Edge Functions to deploy, space- or comma-separated (e.g. dialer-session-disposition), or 'all'. Empty = none."
+        type: string
+        default: ''
+
+concurrency:
+  group: supabase-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Production project (also in vercel.json's /api/v1 rewrite). Not a secret.
+  SUPABASE_PROJECT_REF: lahordgefwsiqzvbfpyp
+  SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+  SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+
+jobs:
+  plan:
+    name: Plan (read-only)
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.secrets.outputs.ready }}
+      pending: ${{ steps.pending.outputs.pending }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check secrets
+        id: secrets
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$SUPABASE_DB_PASSWORD" ]; then
+            echo "::warning::SUPABASE_ACCESS_TOKEN and SUPABASE_DB_PASSWORD are not set yet, so nothing can be checked or deployed."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: supabase/setup-cli@v1
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          version: latest
+
+      - name: Link project
+        if: steps.secrets.outputs.ready == 'true'
+        run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+
+      - name: Migration list
+        if: steps.secrets.outputs.ready == 'true'
+        run: supabase migration list --linked
+
+      - name: Pending migrations (dry run)
+        id: pending
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          out=$(supabase db push --dry-run --linked --password "$SUPABASE_DB_PASSWORD" 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          pending=$(echo "$out" | grep -oE '[0-9]{14}_[A-Za-z0-9_]+\.sql' | grep -oE '^[0-9]{14}' | sort -u | tr '\n' ' ' | sed 's/ $//')
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Pending migrations"
+            if [ -n "$pending" ]; then for p in $pending; do echo "- $p"; done; else echo "None"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Changed function folders in this push
+        if: github.event_name == 'push'
+        run: |
+          before="${{ github.event.before }}"
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then exit 0; fi
+          changed=$(git diff --name-only "$before" "${{ github.sha }}" -- supabase/functions | cut -d/ -f3 | sort -u)
+          {
+            echo "### Changed function folders"
+            if [ -n "$changed" ]; then echo "$changed" | sed 's/^/- /'; else echo "None"; fi
+            echo
+            echo "A change under _shared reaches every function that imports it. Deploy from Actions > Supabase deploy > Run workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy (manual runs only)
+    needs: plan
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require secrets
+        if: needs.plan.outputs.ready != 'true'
+        run: |
+          echo "::error::Add SUPABASE_ACCESS_TOKEN and SUPABASE_DB_PASSWORD in the repo's Actions secrets first."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link project
+        run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+
+      - name: Check pending migrations match what you named
+        env:
+          PENDING: ${{ needs.plan.outputs.pending }}
+          EXPECTED_INPUT: ${{ inputs.migrations }}
+        run: |
+          expected=$(echo "$EXPECTED_INPUT" | grep -oE '[0-9]{14}' | sort -u | tr '\n' ' ' | sed 's/ $//')
+          pending=$(echo "$PENDING" | tr ' ' '\n' | grep -E '^[0-9]{14}$' | sort -u | tr '\n' ' ' | sed 's/ $//')
+          echo "Pending:  ${pending:-none}"
+          echo "Expected: ${expected:-none}"
+          if [ "$pending" != "$expected" ]; then
+            echo "::error::Pending migrations (${pending:-none}) are not exactly the ones named (${expected:-none}). Nothing was changed."
+            exit 1
+          fi
+
+      - name: Apply migrations
+        if: inputs.migrations != ''
+        run: |
+          yes | supabase db push --linked --password "$SUPABASE_DB_PASSWORD"
+          left=$(supabase db push --dry-run --linked --password "$SUPABASE_DB_PASSWORD" 2>&1 | grep -oE '[0-9]{14}_[A-Za-z0-9_]+\.sql' || true)
+          if [ -n "$left" ]; then echo "::error::Still pending after push: $left"; exit 1; fi
+          supabase migration list --linked
+
+      - name: Deploy functions
+        if: inputs.functions != ''
+        env:
+          FUNCTIONS_INPUT: ${{ inputs.functions }}
+        run: |
+          names=$(echo "$FUNCTIONS_INPUT" | tr ',' ' ')
+          if [ "$(echo $names)" = "all" ]; then
+            supabase functions deploy --project-ref "$SUPABASE_PROJECT_REF"
+            # Always last, so telnyx-webhook ends up without gateway JWT (CLAUDE.md).
+            supabase functions deploy telnyx-webhook --no-verify-jwt --project-ref "$SUPABASE_PROJECT_REF"
+            exit 0
+          fi
+          for fn in $names; do
+            if [ ! -d "supabase/functions/$fn" ]; then echo "::error::No function folder named $fn"; exit 1; fi
+          done
+          for fn in $names; do
+            if [ "$fn" = "telnyx-webhook" ]; then
+              supabase functions deploy telnyx-webhook --no-verify-jwt --project-ref "$SUPABASE_PROJECT_REF"
+            else
+              supabase functions deploy "$fn" --project-ref "$SUPABASE_PROJECT_REF"
+            fi
+          done
+          {
+            echo "### Deployed functions"
+            for fn in $names; do echo "- $fn"; done
+          } >> "$GITHUB_STEP_SUMMARY"
