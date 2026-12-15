@@ -205,7 +205,7 @@ jobs:
             echo "::error::VERCEL_TOKEN (secret) and VERCEL_ORG_ID / VERCEL_PROJECT_ID (variables) must all be set."
             exit 1
           fi
-          url=$(npx --yes vercel@50.0.1 deploy --prod --yes)
+          url=$(npx --yes vercel@50.0.1 deploy --prod --yes --token "$VERCEL_TOKEN")
           echo "Deployed: $url"
           {
             echo "### Web app"
