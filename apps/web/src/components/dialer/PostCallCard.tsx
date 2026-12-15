@@ -11,6 +11,7 @@ import { contactHeadline } from '@/lib/contactName';
 import { isViewOnly } from '@/lib/viewAs';
 import { LogCloseModal } from './LogCloseModal';
 import { Chip } from './closeFormParts';
+import { ReconnectAudioButton } from './ReconnectAudio';
 
 export interface PostCall {
   id: string;
@@ -33,7 +34,18 @@ interface Match {
  * permanently mounted Dialer (so a tab switch does not lose it) and never blocks the next dial. The close is saved by
  * phone number: the server finds the org contact or creates it from the form.
  */
-export function PostCallCard({ call, onDismiss }: { call: PostCall; onDismiss: () => void }) {
+export function PostCallCard({
+  call,
+  onDismiss,
+  onReconnectAudio,
+  reconnectingAudio = false,
+}: {
+  call: PostCall;
+  onDismiss: () => void;
+  /** Reconnect-audio fix: shown beside Log close, so the control is on the after-call screen too. */
+  onReconnectAudio?: () => void;
+  reconnectingAudio?: boolean;
+}) {
   const [match, setMatch] = useState<Match | null | 'loading'>('loading');
   const [logging, setLogging] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -149,6 +161,9 @@ export function PostCallCard({ call, onDismiss }: { call: PostCall; onDismiss: (
         >
           Log close
         </Button>
+      )}
+      {onReconnectAudio && (
+        <ReconnectAudioButton onReconnect={onReconnectAudio} busy={reconnectingAudio} />
       )}
       <Button type="button" variant="fe-secondary" size="sm" onClick={onDismiss}>
         Dismiss

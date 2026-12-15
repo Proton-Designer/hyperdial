@@ -55,6 +55,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useOrg } from '@/contexts/OrgContext';
 import { useSingleTabLock } from '@/lib/useSingleTabLock';
 import { useScreenWakeLock } from '@/lib/useWakeLock';
+import { evaluateAudio, type AudioProblem } from '@/lib/audioHealth';
+import { useAudioWatchdog } from '@/lib/useAudioWatchdog';
+import { SessionAudioBar } from './dialer/ReconnectAudio';
 import { Button } from '@/components/ui/button';
 import {
   WEBRTC_RETRY_BASE_MS,
@@ -239,6 +242,10 @@ function DialerBody({
     declinePendingInboundCall,
     activeCoaching,
     setActiveCoachingMode,
+    getAudioSnapshot,
+    playRemoteAudio,
+    dropAgentLeg,
+    reopenLine,
   } = useTelnyxCall({
     remoteElementId: REMOTE_AUDIO_ID,
     sessionId: effectiveSessionId ?? undefined,
@@ -420,6 +427,67 @@ function DialerBody({
       toast.error(e instanceof Error ? e.message : 'Failed to reconnect');
     }
   }, [parallelSession.reconnect]);
+
+  // Reconnect-audio fix (Rayan's voicemail): one action for "I hear nothing", used by the buttons and by the automatic
+  // recovery. The server's own Reconnect only works once it has marked the session paused_agent_lost, and it only does
+  // that when Telnyx reports the agent leg ended -- which never happens when just the browser's audio died. So this
+  // brings the browser back in line, cheapest step first:
+  //   1. a dead signalling socket -> register a fresh client (this also ends the dead leg, so the server notices);
+  //   2. a paused/dead audio element -> start it again;
+  //   3. otherwise hang up this browser's own leg on purpose: the server then enters paused_agent_lost with the
+  //      customer still on the call, and the existing auto-reconnect effect below re-dials a fresh leg.
+  const [reconnectingAudio, setReconnectingAudio] = useState(false);
+  const reconnectAudioBusyRef = useRef(false);
+  const parallelSessionRef = useRef(parallelSession);
+  parallelSessionRef.current = parallelSession;
+  const reconnectAudio = useCallback(
+    async (opts?: { auto?: boolean }) => {
+      if (reconnectAudioBusyRef.current) return;
+      reconnectAudioBusyRef.current = true;
+      setReconnectingAudio(true);
+      try {
+        const session = parallelSessionRef.current.session;
+        const sessionLive =
+          !!session && session.state !== 'stopped' && session.state !== 'completed';
+        if (session?.state === 'paused_agent_lost') {
+          await handleReconnectAgentLine();
+          return;
+        }
+        if (getAudioSnapshot().socketOpen === false) {
+          if (opts?.auto) toast.info('Your phone line dropped. Rejoining…');
+          await reopenLine();
+          if (!sessionLive) toast.success('Phone line reconnected');
+          return; // the old leg ended with the old client; the server path below takes over for a session
+        }
+        if ((await playRemoteAudio()) && evaluateAudio(getAudioSnapshot()) === null) {
+          toast.success('Audio reconnected');
+          return;
+        }
+        if (sessionLive) {
+          if (opts?.auto) toast.info('Call audio dropped. Rejoining your line…');
+          else toast.info('Rejoining your line…');
+          dropAgentLeg();
+          return;
+        }
+        toast.error('Could not get the call audio back. Hang up and redial.');
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : 'Could not reconnect audio');
+      } finally {
+        reconnectAudioBusyRef.current = false;
+        setReconnectingAudio(false);
+      }
+    },
+    [getAudioSnapshot, reopenLine, playRemoteAudio, dropAgentLeg, handleReconnectAgentLine]
+  );
+  const { problem: audioProblem, checkNow: checkAudioNow } = useAudioWatchdog({
+    enabled: isAgentLineOwner && callState === 'connected',
+    getSnapshot: getAudioSnapshot,
+    playRemote: playRemoteAudio,
+    rejoin: (_p: AudioProblem) => reconnectAudio({ auto: true }),
+  });
+  const handleReconnectAudioClick = useCallback(() => {
+    void reconnectAudio().then(() => checkAudioNow());
+  }, [reconnectAudio, checkAudioNow]);
 
   // UI-8: a short chime the instant a human connects -- only on the actual transition into
   // connected (a ref, not state, so this never re-fires on every 3s poll tick while the same
@@ -1228,10 +1296,26 @@ function DialerBody({
         {/* MISSION-5 TASK-M5-E2: compact live power-hour board, same self-contained/renders-
             nothing-when-idle shape as the two above. */}
         <PowerHourLiveBanner />
+        {/* Reconnect-audio fix: the always-there control for a live call or session. The lost-line banner below
+            already carries its own Reconnect, so this stays out of its way. */}
+        {isAgentLineOwner &&
+          (callState === 'connected' ||
+            (!!parallelSession.session &&
+              !['stopped', 'completed', 'paused_agent_lost'].includes(
+                parallelSession.session.state
+              ))) && (
+            <SessionAudioBar
+              problem={audioProblem}
+              busy={reconnectingAudio}
+              onReconnect={handleReconnectAudioClick}
+            />
+          )}
         {postCalls.map((pc) => (
           <PostCallCard
             key={pc.id}
             call={pc}
+            onReconnectAudio={handleReconnectAudioClick}
+            reconnectingAudio={reconnectingAudio}
             onDismiss={() => setPostCalls((prev) => prev.filter((x) => x.id !== pc.id))}
           />
         ))}
@@ -1358,6 +1442,8 @@ function DialerBody({
                   contact={parallelSession.wrapUpLeg.contact}
                   callDurationSeconds={parallelSession.wrapUpLeg.callDurationSeconds}
                   submitWrapUp={submitWrapUp}
+                  onReconnectAudio={handleReconnectAudioClick}
+                  reconnectingAudio={reconnectingAudio}
                   onSubmitted={(result) => {
                     void parallelSession.loadSession(parallelSession.session!.id);
                     if (result.sessionEnded && selfEndingSessionRef.current) {
