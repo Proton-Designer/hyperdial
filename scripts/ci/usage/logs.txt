@@ -1,5 +1,6 @@
-SELECT source_name, count() AS n, sum(length(event_message)) AS msg_bytes, sum(length(toString(log_attributes))) AS attr_bytes FROM logs GROUP BY source_name ORDER BY n DESC LIMIT 20
-SELECT replaceRegexpAll(substring(event_message, 1, 70), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source_name = 'postgres_logs' GROUP BY msg ORDER BY n DESC LIMIT 12
-SELECT replaceRegexpAll(substring(event_message, 1, 60), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source_name = 'function_logs' GROUP BY msg ORDER BY n DESC LIMIT 15
-SELECT replaceRegexpAll(substring(splitByChar('?', event_message)[1], 1, 140), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source_name = 'edge_logs' GROUP BY msg ORDER BY n DESC LIMIT 25
-SELECT replaceRegexpAll(substring(event_message, 1, 140), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source_name = 'function_edge_logs' GROUP BY msg ORDER BY n DESC LIMIT 25
+SELECT * FROM logs LIMIT 2
+SELECT source AS s, count() AS n, sum(length(event_message)) AS msg_bytes, sum(length(toString(log_attributes))) AS attr_bytes FROM logs GROUP BY s ORDER BY n DESC LIMIT 20
+SELECT replaceRegexpAll(substring(splitByChar('?', event_message)[1], 1, 70), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source = 'postgres_logs' GROUP BY msg ORDER BY n DESC LIMIT 25
+SELECT replaceRegexpAll(substring(splitByChar('?', event_message)[1], 1, 60), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source = 'function_logs' GROUP BY msg ORDER BY n DESC LIMIT 25
+SELECT replaceRegexpAll(substring(splitByChar('?', event_message)[1], 1, 140), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source = 'edge_logs' GROUP BY msg ORDER BY n DESC LIMIT 25
+SELECT replaceRegexpAll(substring(splitByChar('?', event_message)[1], 1, 140), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source = 'function_edge_logs' GROUP BY msg ORDER BY n DESC LIMIT 25

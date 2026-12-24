@@ -64,7 +64,9 @@ as $$
     );
 $$;
 
--- shift-ghl-sync (every minute): what claim_shift_outbox claims.
+-- shift-ghl-sync (every minute): what claim_shift_outbox claims, same WHERE. The "earlier row still
+-- waiting" part matters: production has rows that are past due but blocked behind an earlier one, and
+-- without it this would say "work" every minute forever.
 create function private.shift_outbox_has_work()
 returns boolean
 language sql
@@ -73,7 +75,17 @@ security definer
 set search_path = ''
 as $$
   select exists (
-    select 1 from public.shift_ghl_outbox where status = 'pending' and next_attempt_at <= now()
+    select 1 from public.shift_ghl_outbox o
+    where o.status = 'pending' and o.next_attempt_at <= now()
+      and not exists (
+        select 1 from public.shift_ghl_outbox e
+        where o.user_id is not null
+          and e.org_id = o.org_id
+          and e.user_id = o.user_id
+          and e.status = 'pending'
+          and e.id < o.id
+          and e.next_attempt_at > now()
+      )
   );
 $$;
 
@@ -171,7 +183,16 @@ select cron.schedule('campaign-lines-guard-check', '*/5 * * * *',
 select cron.schedule('reliability-alert-check', '*/5 * * * *',
   $$select private.trigger_reliability_alert_check() where private.reliability_check_has_work();$$);
 
--- 3. Keep 7 days of pg_cron run history ----------------------------------------------------------
--- Only "job N ran at T" records; no calls, contacts or recordings live here.
+-- 3. Space ---------------------------------------------------------------------------------------
+-- pg_net and pg_cron write their tables from background workers that never report to autovacuum, so
+-- the rows they delete or update are never reclaimed. Measured on production 2026-12-24:
+-- net._http_response held 1,841 live rows (2.7 MB, pg_net expires them after 6 hours) in a 1,036 MB
+-- table. A plain VACUUM every hour lets that space be reused; it deletes no live row and blocks nobody.
+select cron.schedule('pg-net-vacuum', '11 * * * *', $$vacuum net._http_response;$$);
+
+-- pg_cron never cleans its own run history either (677,000 rows, 123 MB, since September). Keep 7
+-- days of "job N ran at T"; no calls, contacts or recordings live here. Two jobs because VACUUM
+-- cannot share a transaction with the DELETE.
 select cron.schedule('cron-history-prune', '50 3 * * *',
   $$delete from cron.job_run_details where start_time < now() - interval '7 days';$$);
+select cron.schedule('cron-history-vacuum', '20 4 * * *', $$vacuum cron.job_run_details;$$);

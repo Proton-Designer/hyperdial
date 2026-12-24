@@ -78,6 +78,17 @@ select pg_temp.becomes_true('expired crm lease', 'private.crm_sync_has_work()',
   'insert into public.crm_sync_jobs (org_id, provider, kind, status, updated_at) values (gen_random_uuid(), ''ghl'', ''disposition'', ''running'', now() - interval ''11 minutes'')');
 select pg_temp.becomes_true('due shift outbox row', 'private.shift_outbox_has_work()',
   'insert into public.shift_ghl_outbox (org_id, kind) values (gen_random_uuid(), ''contact_note'')');
+-- Past due but blocked behind the same person's earlier, still-waiting row: claim skips it, so no work.
+do $$ begin
+  begin
+    insert into public.shift_ghl_outbox (org_id, user_id, kind, next_attempt_at)
+    select '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b', 'contact_note', now() + d
+    from unnest(array[interval '5 minutes', interval '-1 day']) with ordinality u(d, i) order by i;
+    perform pg_temp.expect('blocked outbox row', 'private.shift_outbox_has_work()', false);
+    raise exception 'undo';
+  exception when raise_exception then if sqlerrm <> 'undo' then raise; end if;
+  end;
+end $$;
 select pg_temp.becomes_true('recent webhook error', 'private.reliability_check_has_work()',
   'insert into public.webhook_processing_errors (org_id) values (gen_random_uuid())');
 
