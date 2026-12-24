@@ -455,6 +455,25 @@ Deno.test(
   }
 );
 
+Deno.test(
+  'reconcileOrg: a 401 stops the run at the first read and hands every stamp back',
+  async () => {
+    let calls = 0;
+    const restore = stubFetch(() => {
+      calls++;
+      return Response.json({ message: 'Location is not active' }, { status: 401 });
+    });
+    const claim = ['1', '2', '3'].map((n) => ({ contact_id: `c${n}`, ghl_contact_id: `g-${n}` }));
+    const { sb } = fakeSupabase({ claim });
+    try {
+      const r = await reconcileOrg(sb, createGhlClient('tok'), orgArgs);
+      assertEquals([calls, r.readErrors, r.released, r.authError], [1, 1, 3, true]);
+    } finally {
+      restore();
+    }
+  }
+);
+
 Deno.test('transientReleaseCap: a quarter of the batch, at least 10', () => {
   assertEquals(
     [transientReleaseCap(100), transientReleaseCap(300), transientReleaseCap(20)],

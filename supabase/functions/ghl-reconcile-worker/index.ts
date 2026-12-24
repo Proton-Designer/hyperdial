@@ -129,7 +129,12 @@ Deno.serve(async (req: Request) => {
         deadlineMs: started + TIME_BUDGET_MS,
         extraRows: lookup?.linked ?? [],
       });
-      const r = { ...r0, lookup: lookup?.result ?? { error: lookupError } };
+      const r = {
+        ...r0,
+        // read by private.ghl_worker_enabled: a refused account is retried every 30 minutes, not every 5
+        authError: r0.authError || (lookup?.result.authError ?? false),
+        lookup: lookup?.result ?? { error: lookupError },
+      };
       await supabase.rpc('record_ghl_reconcile_result', { p_org: org.org_id, p_counts: r });
       results.push({ orgId: org.org_id, ...r });
     } catch (err) {
