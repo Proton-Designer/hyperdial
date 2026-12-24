@@ -1,4 +1,0 @@
-before|2026-12-24T01:36:00Z|2026-12-24T02:11:00Z|SELECT source AS s, count() AS n, sum(length(event_message)) + sum(length(toString(log_attributes))) AS bytes FROM logs GROUP BY s ORDER BY bytes DESC LIMIT 20
-after|2026-12-24T03:36:00Z|2026-12-24T04:11:00Z|SELECT source AS s, count() AS n, sum(length(event_message)) + sum(length(toString(log_attributes))) AS bytes FROM logs GROUP BY s ORDER BY bytes DESC LIMIT 20
-after_errors|2026-12-24T03:36:00Z|2026-12-24T04:11:00Z|SELECT substring(event_message, 1, 160) AS m, count() AS n FROM logs WHERE source = 'function_logs' GROUP BY m ORDER BY n DESC LIMIT 12
-after_calls|2026-12-24T03:36:00Z|2026-12-24T04:11:00Z|SELECT splitByChar('?', event_message)[1] AS m, count() AS n FROM logs WHERE source = 'function_edge_logs' GROUP BY m ORDER BY n DESC LIMIT 15
