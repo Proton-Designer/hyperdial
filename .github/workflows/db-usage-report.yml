@@ -1,0 +1,24 @@
+# Temporary, read-only: measures what fills the database and the logs. Runs only from the cleanup
+# branch, and only when scripts/ci/usage changes there. Removed before merging.
+name: DB usage report (read-only)
+
+on:
+  push:
+    branches: [claude/supabase-usage-cleanup-dicdrb]
+    paths: ['scripts/ci/usage/**']
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Report (encrypted, the repo is public)
+        if: hashFiles('scripts/ci/usage/report.sh') != ''
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: lahordgefwsiqzvbfpyp
+        run: scripts/ci/usage/report.sh
