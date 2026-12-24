@@ -5,7 +5,7 @@ layer: L2
 type: architecture
 status: canonical
 owner: maintainer
-updated: 2026-10-19
+updated: 2026-12-24
 sources:
   - supabase/functions/**
   - supabase/config.toml
@@ -168,6 +168,10 @@ Function; the function calls one `SECURITY DEFINER` RPC that decides-and-acts
 atomically (so two overlapping cron runs can never double-act), then fans out
 `notifications` rows to the affected org's owners/admins. New automatic
 behavior in every case ships opt-in/disabled by default.
+
+The busiest crons (sweeper, GHL sync/pull/reconcile, shift sync, close delivery, lines guard,
+reliability) call their function only when a `private.*_has_work()` / `ghl_worker_enabled()` SQL
+check says so (`20261224100000_quiet_idle_crons.sql`). Teach a worker new work → teach its check.
 
 | Function | Cadence | Purpose | Risk |
 |---|---|---|---|
