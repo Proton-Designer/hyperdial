@@ -1,6 +1,4 @@
-SELECT * FROM logs LIMIT 2
-SELECT source AS s, count() AS n, sum(length(event_message)) AS msg_bytes, sum(length(toString(log_attributes))) AS attr_bytes FROM logs GROUP BY s ORDER BY n DESC LIMIT 20
-SELECT replaceRegexpAll(substring(splitByChar('?', event_message)[1], 1, 70), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source = 'postgres_logs' GROUP BY msg ORDER BY n DESC LIMIT 25
-SELECT replaceRegexpAll(substring(splitByChar('?', event_message)[1], 1, 60), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source = 'function_logs' GROUP BY msg ORDER BY n DESC LIMIT 25
-SELECT replaceRegexpAll(substring(splitByChar('?', event_message)[1], 1, 140), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source = 'edge_logs' GROUP BY msg ORDER BY n DESC LIMIT 25
-SELECT replaceRegexpAll(substring(splitByChar('?', event_message)[1], 1, 140), '[0-9a-f-]{8,}|[0-9]+', 'N') AS msg, count() AS n, sum(length(event_message)) AS b FROM logs WHERE source = 'function_edge_logs' GROUP BY msg ORDER BY n DESC LIMIT 25
+SELECT replaceRegexpAll(substring(event_message, position(event_message, 'failed'), 420), '[0-9a-f-]{8,}|[0-9]{5,}', 'N') AS msg, count() AS n FROM logs WHERE source = 'function_logs' AND event_message LIKE '[ghl-reconcile]%' GROUP BY msg ORDER BY n DESC LIMIT 5
+SELECT replaceRegexpAll(substring(event_message, 1, 700), '[0-9a-f-]{8,}|[0-9]{5,}', 'N') AS msg, count() AS n FROM logs WHERE source = 'function_logs' AND event_message LIKE '[ghl-lookup]%' GROUP BY msg ORDER BY n DESC LIMIT 4
+SELECT substring(event_message, 1, 1100) AS msg, count() AS n FROM logs WHERE source = 'function_logs' AND event_message LIKE '[ghl-pull-run]%' GROUP BY msg ORDER BY n DESC LIMIT 4
+SELECT substring(event_message, 1, 14) AS k, count() AS n, sum(length(event_message)) AS b, uniqExact(event_message) AS u FROM logs WHERE source = 'function_logs' GROUP BY k ORDER BY b DESC LIMIT 12
