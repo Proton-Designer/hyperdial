@@ -16,8 +16,8 @@ done
 start=$(date -u -d '-23 hours' +%Y-%m-%dT%H:%M:%SZ); end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 while IFS= read -r q; do
   [ -n "$q" ] || continue
-  { echo "## logs: $q"; call -G "$api/analytics/endpoints/logs.all" --data-urlencode "sql=$q" --data-urlencode "iso_timestamp_start=$start" --data-urlencode "iso_timestamp_end=$end"; echo; } >>"$out"
-  sleep 1
+  { echo "## logs: $q"; call -G "$api/analytics/endpoints/logs" --data-urlencode "sql=$q" --data-urlencode "iso_timestamp_start=$start" --data-urlencode "iso_timestamp_end=$end"; echo; } >>"$out"
+  sleep 7
 done <"$here/logs.txt"
 { echo "## project"; call "$api" | jq -c '{name, region, status, organization_id, created_at}'; } >>"$out" || true
 gzip -c "$out" | openssl cms -encrypt -binary -aes256 -outform PEM "$here/report-cert.pem"
