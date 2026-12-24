@@ -90,7 +90,9 @@ as $$
 $$;
 
 -- ghl-pull-worker / ghl-reconcile-worker (every 5 min): both loop over connected orgs that switched
--- the feature on. No such org, nothing to do.
+-- the feature on. No such org, nothing to do. An org whose last reconcile was refused by GHL (401,
+-- e.g. "Location is not active") counts again only after 30 minutes, so both workers keep retrying
+-- and pick up by themselves once the account is back, without failing 288 times a day each.
 create function private.ghl_worker_enabled(p_worker text)
 returns boolean
 language sql
@@ -103,6 +105,10 @@ as $$
     where provider = 'ghl' and status = 'connected'
       and case p_worker when 'pull' then ghl_pull_enabled
                         when 'reconcile' then ghl_reconcile_enabled end
+      and not (
+        coalesce(ghl_last_reconcile_counts ->> 'authError', 'false') = 'true'
+        and ghl_last_reconcile_at > now() - interval '30 minutes'
+      )
   );
 $$;
 

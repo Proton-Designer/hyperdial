@@ -219,6 +219,21 @@ Deno.test(
   }
 );
 
+Deno.test('lookup: a 401 stops at the first search and hands every stamp back', async () => {
+  const { sb, rpcs } = fakeSupabase({
+    claim: [row('c1', '+14155552671'), row('c2', '+14155552672')],
+  });
+  const calls: string[] = [];
+  const refused = new Error('GHL API GET /contacts/ failed (401): Location is not active');
+  const { result } = await lookupUnlinkedContacts(
+    sb,
+    ghlWith({ '+14155552671': refused, '+14155552672': refused }, calls),
+    ARGS
+  );
+  assertEquals([calls.length, result.errors, result.released, result.authError], [1, 1, 2, true]);
+  assertEquals(rpcs.filter((r) => r.fn === 'release_ghl_lookup_leases').length, 1);
+});
+
 Deno.test('lookup: a failed link hands the stamps back and throws', async () => {
   const { sb, rpcs } = fakeSupabase({
     claim: [row('c1', '+14155552671', null)],

@@ -19,7 +19,7 @@
  */
 import type { GhlClient, GhlContact } from './ghl-client.ts';
 import { normalizePhoneStrict } from './phone-normalize.ts';
-import { isTransientReadError, transientReleaseCap } from './ghl-reconcile.ts';
+import { isAccountAuthError, isTransientReadError, transientReleaseCap } from './ghl-reconcile.ts';
 
 // deno-lint-ignore no-explicit-any
 type SupabaseAny = any;
@@ -57,6 +57,8 @@ export interface LookupResult {
   /** the matching GHL contact is already linked to another HyperDial contact */
   conflicts: number;
   errors: number;
+  /** GHL refused the account (401); the search stopped at the first refusal */
+  authError: boolean;
   /** stamps handed back (not searched before the deadline / transient errors) */
   released: number;
   deadlineHit: boolean;
@@ -83,6 +85,7 @@ export const emptyLookupResult = (): LookupResult => ({
   hitsSeen: 0,
   conflicts: 0,
   errors: 0,
+  authError: false,
   released: 0,
   deadlineHit: false,
 });
@@ -163,6 +166,14 @@ export async function lookupUnlinkedContacts(
       }
     } catch (err) {
       result.errors++;
+      if (isAccountAuthError(err)) {
+        result.authError = true;
+        console.warn(
+          `[ghl-lookup] GHL refused org ${args.orgId}, stopping this run: ${(err as Error).message.replace(/query=[^&\s]*/, 'query=...')}`
+        );
+        await release(batch.slice(i));
+        break;
+      }
       if (isTransientReadError(err)) transientErrors.push(row);
       console.warn(`[ghl-lookup] search for contact ${row.contact_id} failed`, err);
     }

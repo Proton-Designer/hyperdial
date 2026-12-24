@@ -72,6 +72,12 @@ export function isTransientReadError(err: unknown): boolean {
   return ![400, 404, 410, 422].includes(Number(m[1]));
 }
 
+/** 401: GHL refuses the whole account (token revoked, "Location is not active"), so every other read this tick
+ *  would fail the same way. Callers stop at the first one instead of asking, and logging, once per contact. */
+export function isAccountAuthError(err: unknown): boolean {
+  return /failed \(401\)/.test(err instanceof Error ? err.message : String(err));
+}
+
 /** At most this many transient-error contacts are handed back per tick unless most of the tick failed
  *  (a GHL outage, not a bad contact): a contact that keeps erroring can then hold at most this many slots. */
 export function transientReleaseCap(batchSize: number): number {
@@ -130,6 +136,8 @@ export interface ReconcileOrgResult {
   checked: number;
   readErrors: number;
   stageErrors: number;
+  /** GHL refused the account (401); the run stopped early. The cron check retries every 30 minutes while set. */
+  authError: boolean;
   /** G16: true when the deadline cut the read loop short. */
   deadlineHit: boolean;
   decisions: { dnc: number; exclude: number; paused: number };
@@ -161,6 +169,7 @@ export async function reconcileOrg(
     checked: 0,
     readErrors: 0,
     stageErrors: 0,
+    authError: false,
     deadlineHit: false,
     decisions: { dnc: 0, exclude: 0, paused: 0 },
     applied: null,
@@ -272,6 +281,14 @@ export async function reconcileOrg(
       // permanent (deleted contact, bad request): keep the lease stamp so it cannot starve the queue.
       // transient (429/5xx/network/token): handed back after the loop (TASK-G25 / G23 F4).
       result.readErrors++;
+      if (isAccountAuthError(err)) {
+        result.authError = true;
+        console.warn(
+          `[ghl-reconcile] GHL refused org ${args.orgId}, stopping this run: ${(err as Error).message}`
+        );
+        await release(batch.slice(i));
+        break;
+      }
       if (isTransientReadError(err)) transientErrors.push(row);
       console.warn(`[ghl-reconcile] read ${row.ghl_contact_id} failed`, err);
     }

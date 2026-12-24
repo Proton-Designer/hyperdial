@@ -1,4 +1,0 @@
-SELECT replaceRegexpAll(substring(event_message, position(event_message, 'failed'), 420), '[0-9a-f-]{8,}|[0-9]{5,}', 'N') AS msg, count() AS n FROM logs WHERE source = 'function_logs' AND event_message LIKE '[ghl-reconcile]%' GROUP BY msg ORDER BY n DESC LIMIT 5
-SELECT replaceRegexpAll(substring(event_message, 1, 700), '[0-9a-f-]{8,}|[0-9]{5,}', 'N') AS msg, count() AS n FROM logs WHERE source = 'function_logs' AND event_message LIKE '[ghl-lookup]%' GROUP BY msg ORDER BY n DESC LIMIT 4
-SELECT substring(event_message, 1, 1100) AS msg, count() AS n FROM logs WHERE source = 'function_logs' AND event_message LIKE '[ghl-pull-run]%' GROUP BY msg ORDER BY n DESC LIMIT 4
-SELECT substring(event_message, 1, 14) AS k, count() AS n, sum(length(event_message)) AS b, uniqExact(event_message) AS u FROM logs WHERE source = 'function_logs' GROUP BY k ORDER BY b DESC LIMIT 12

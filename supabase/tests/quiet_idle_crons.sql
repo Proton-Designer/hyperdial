@@ -78,6 +78,21 @@ select pg_temp.becomes_true('expired crm lease', 'private.crm_sync_has_work()',
   'insert into public.crm_sync_jobs (org_id, provider, kind, status, updated_at) values (gen_random_uuid(), ''ghl'', ''disposition'', ''running'', now() - interval ''11 minutes'')');
 select pg_temp.becomes_true('due shift outbox row', 'private.shift_outbox_has_work()',
   'insert into public.shift_ghl_outbox (org_id, kind) values (gen_random_uuid(), ''contact_note'')');
+select pg_temp.becomes_true('pull enabled', 'private.ghl_worker_enabled(''pull'')',
+  'insert into public.org_integrations (org_id, provider, status, ghl_pull_enabled) values (gen_random_uuid(), ''ghl'', ''connected'', true)');
+select pg_temp.becomes_true('reconcile enabled, GHL refused it 31 min ago', 'private.ghl_worker_enabled(''reconcile'')',
+  'insert into public.org_integrations (org_id, provider, status, ghl_reconcile_enabled, ghl_last_reconcile_at, ghl_last_reconcile_counts) values (gen_random_uuid(), ''ghl'', ''connected'', true, now() - interval ''31 minutes'', ''{"authError": true}'')');
+do $$ begin
+  begin
+    insert into public.org_integrations (org_id, provider, status, ghl_pull_enabled, ghl_reconcile_enabled, ghl_last_reconcile_at, ghl_last_reconcile_counts)
+    values (gen_random_uuid(), 'ghl', 'connected', true, true, now() - interval '5 minutes', '{"authError": true}');
+    perform pg_temp.expect('GHL refused it 5 min ago: pull waits', 'private.ghl_worker_enabled(''pull'')', false);
+    perform pg_temp.expect('GHL refused it 5 min ago: reconcile waits', 'private.ghl_worker_enabled(''reconcile'')', false);
+    raise exception 'undo';
+  exception when raise_exception then if sqlerrm <> 'undo' then raise; end if;
+  end;
+end $$;
+
 -- Past due but blocked behind the same person's earlier, still-waiting row: claim skips it, so no work.
 do $$ begin
   begin
